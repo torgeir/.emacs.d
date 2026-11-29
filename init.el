@@ -2603,6 +2603,37 @@ When 'quit' is set, quits window when any other key is pressed."
     (evil-define-key '(insert normal) vertico-map
       (kbd "C-j") #'vertico-next
       (kbd "C-k") #'vertico-previous))
+
+  ;; flash the selected candidate when moving wraps around an end of the
+  ;; list, so going through a long one, one by one, shows where it starts
+  ;; over - the candidates are overlay text, out of reach of pulsar, so
+  ;; the face of the selected one is remapped for a moment instead
+  (defvar t--vertico-flash nil
+    "Buffer, face remapping cookie and timer of a running flash.")
+  (defun t/vertico-flash-stop ()
+    "Stop the running flash of the selected candidate."
+    (pcase-let ((`(,buffer ,cookie ,timer) t--vertico-flash))
+      (setq t--vertico-flash nil)
+      (when timer (cancel-timer timer))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (face-remap-remove-relative cookie)))))
+  (defun t/vertico-flash ()
+    "Flash the selected candidate in the color of pulsar."
+    (t/vertico-flash-stop)
+    (setq t--vertico-flash
+          (list (current-buffer)
+                (face-remap-add-relative 'vertico-current
+                                         :background (plist-get t-colors :head))
+                (run-at-time 0.3 nil #'t/vertico-flash-stop))))
+  (define-advice vertico-next (:around (fn &optional n) t-flash-on-wrap)
+    ;; `vertico-previous' moves by calling this with a negative N
+    (let ((before vertico--index))
+      (funcall fn n)
+      (when (and (> vertico--total 1) (>= before 0)
+                 (if (< (or n 1) 0)
+                     (> vertico--index before)
+                   (< vertico--index before)))
+        (t/vertico-flash))))
   (keymap-set global-map "C-<SPC>" #'completion-at-point)
   (keymap-set global-map "C-<tab>" #'completion-at-point)
   (keymap-set global-map "C-TAB" #'completion-at-point)
