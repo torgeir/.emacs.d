@@ -2008,6 +2008,39 @@ When 'quit' is set, quits window when any other key is pressed."
   :config
   (evil-escape-mode))
 
+;;; h j, h k: what g j and g k do in the buffer, under one hand
+(defvar t-h-chord-delay 0.1
+  "Seconds j or k may follow h to count as g j or g k.")
+
+(define-minor-mode t-h-chord-mode
+  "Make h j and h k in normal and motion state run what g j and g k run.
+Visual lines in a file, sections in magit, errors in compilation - one
+binding of h for every mode, h itself still does what the mode has it
+do, a moment later."
+  :global t)
+
+(defun t/h-chord ()
+  "Run what g j or g k runs when j or k follows quickly, otherwise what h runs.
+The commands are looked up in the buffer with this mode out of the
+way, so h does what the mode has it do - `evil-backward-char',
+`magit-dispatch' - and a key that follows is handed on to it."
+  (interactive)
+  (let* ((event (read-event nil nil t-h-chord-delay))
+         (keys (if (memq event '(?j ?k))
+                   (vector ?g event)
+                 (when event (push event unread-command-events))
+                 [?h]))
+         (command (let ((t-h-chord-mode nil)) (key-binding keys))))
+    (when (commandp command)
+      (setq this-command command)
+      (call-interactively command))))
+
+(after! evil
+  ;; a minor mode key wins over the keys of the major modes, magit's h
+  ;; included, and turning the mode off for a moment uncovers them
+  (evil-define-minor-mode-key '(normal motion) 't-h-chord-mode "h" #'t/h-chord)
+  (t-h-chord-mode 1))
+
 ;;; evil-visualstar
 (t-package evil-visualstar gh "bling/evil-visualstar" "06c053d" nil
   :config
