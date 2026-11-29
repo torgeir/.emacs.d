@@ -353,13 +353,51 @@ the `patch' that applies it on its own."
 
 ;;;; Preview and jumping
 
+(defun consult-hunks--disk-line (hunk)
+  "Return the line of the file in the working tree HUNK starts at.
+The lines of a hunk are the lines of the version it changes the file
+into - the file on disk for an unstaged hunk, but the index for a
+staged one and the commit for the hunk of a commit, which the file on
+disk has moved on from.  The line is carried over to the file on disk
+by the diff between the two; a line changed since lands at the start
+of what took its place."
+  (let ((line (alist-get 'line hunk))
+        (rev (consult-hunks--new-rev)))
+    (if (eq rev 'disk)
+        line
+      (let ((offset 0))
+        (catch 'done
+          (dolist (header (split-string
+                           (apply #'consult-hunks--git
+                                  `("-c" "core.quotepath=false" "--no-pager" "diff"
+                                    "--no-color" "--no-ext-diff" "--unified=0"
+                                    ,@(and rev (list rev)) "--" ,(alist-get 'file hunk)))
+                           "\n" t))
+            (when (string-match consult-hunks--hunk-re header)
+              (let ((old (string-to-number (match-string 1 header)))
+                    (old-len (string-to-number (or (match-string 2 header) "1")))
+                    (new (string-to-number (match-string 3 header)))
+                    (new-len (string-to-number (or (match-string 4 header) "1"))))
+                (cond
+                 ;; lines added after line OLD push the ones below down
+                 ((zerop old-len)
+                  (if (< old line) (cl-incf offset new-len) (throw 'done nil)))
+                 ((< line old) (throw 'done nil))
+                 ((>= line (+ old old-len)) (cl-incf offset (- new-len old-len)))
+                 ;; the line itself changed, what took its place starts at
+                 ;; NEW, or after it when the lines are gone altogether
+                 (t (setq offset (- (if (zerop new-len) (1+ new) new) line))
+                    (throw 'done nil)))))))
+        (max 1 (+ line offset))))))
+
 (defun consult-hunks--position (hunk &optional find-file)
   "Return the position marker of HUNK.
 FIND-FILE is the file open function of a preview, defaulting to
 `consult--file-action'.  A preview of a commit shows the file the way
 the commit left it, the lines of the hunk being the lines of that
 version; jumping to it for good goes to the file in the working tree,
-at the line the hunk had, or nowhere when the file is gone."
+at the line the hunk corresponds to there, see
+`consult-hunks--disk-line', or nowhere when the file is gone."
   (when hunk
     (let ((file (alist-get 'file hunk)))
       (when-let* ((buffer
@@ -372,7 +410,12 @@ at the line the hunk had, or nowhere when the file is gone."
                      nil)
                     (t (funcall (or find-file #'consult--file-action)
                                 (expand-file-name file consult-hunks--root))))))
-        (consult--marker-from-line-column buffer (alist-get 'line hunk) 0)))))
+        (consult--marker-from-line-column
+         buffer
+         (if (and consult-hunks--commit find-file)
+             (alist-get 'line hunk)
+           (consult-hunks--disk-line hunk))
+         0)))))
 
 (defvar consult-hunks--diff-overlay nil
   "Overlay showing the diff of the previewed hunk.")
@@ -922,7 +965,9 @@ session being what git sees on disk and not what a buffer holds."
         (save-restriction
           (widen)
           (goto-char (point-min))
-          (forward-line (1- (alist-get 'line hunk)))
+          ;; the line in the file on disk, the hunk of a commit or a
+          ;; staged one counting lines of another version of it
+          (forward-line (1- (consult-hunks--disk-line hunk)))
           (while (and (not (eobp)) (consult-hunks--note-line-p))
             (forward-line 1))
           (let ((start (point))
@@ -982,20 +1027,26 @@ be alive between previews."
 (defun consult-hunks-find-other-window ()
   "Jump to the selected hunk in another window."
   (interactive)
-  (when-let* ((hunk (consult-hunks--selection)))
+  ;; the position is found while the session, its root and its commit
+  ;; are still around
+  (when-let* ((hunk (consult-hunks--selection))
+              (pos (consult-hunks--position hunk)))
     (consult-hunks--quit-and-run
      (lambda ()
        (let ((consult--buffer-display #'switch-to-buffer-other-window))
-         (consult--jump (consult-hunks--position hunk)))))))
+         (consult--jump pos))))))
 
 (defun consult-hunks-find-other-frame ()
   "Jump to the selected hunk in another frame."
   (interactive)
-  (when-let* ((hunk (consult-hunks--selection)))
+  ;; the position is found while the session, its root and its commit
+  ;; are still around
+  (when-let* ((hunk (consult-hunks--selection))
+              (pos (consult-hunks--position hunk)))
     (consult-hunks--quit-and-run
      (lambda ()
        (let ((consult--buffer-display #'switch-to-buffer-other-frame))
-         (consult--jump (consult-hunks--position hunk)))))))
+         (consult--jump pos))))))
 
 (defun consult-hunks-commit ()
   "Quit and commit with `consult-hunks-commit-fn'."
