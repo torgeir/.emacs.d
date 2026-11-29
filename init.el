@@ -1778,7 +1778,9 @@ When 'quit' is set, quits window when any other key is pressed."
     (when (executable-find "zoxide")
       (call-process "zoxide" nil 0 nil "add" (expand-file-name dir)))
     dir))
-(defun t-project-switch-find-file ()
+(defun t-project-switch ()
+  "Switch to a project in its own perspective, opening magit status.
+A dir that is not a git repo opens `project-find-file' instead."
   (interactive)
   (require 'project)
   (let* ((dir (t--project-prompt-dir))
@@ -1787,7 +1789,9 @@ When 'quit' is set, quits window when any other key is pressed."
     (persp-switch (t--project-dir-name default-directory))
     (when proj
       (project-remember-project proj))
-    (project-find-file)))
+    (if (locate-dominating-file default-directory ".git")
+        (magit-status-setup-buffer default-directory)
+      (project-find-file))))
 
 ;;; highlight stuff
 (progn
@@ -1829,7 +1833,7 @@ When 'quit' is set, quits window when any other key is pressed."
 (keymap-set t-leader-map "h r r" (cmd! (load-file (expand-file-name "init.el" user-emacs-directory))))
 
 ;;; project
-(keymap-set t-leader-map "p p" #'t-project-switch-find-file)
+(keymap-set t-leader-map "p p" #'t-project-switch)
 (keymap-set t-leader-map "p r" #'t-rescan-packages)
 (keymap-set t-leader-map "p o" (cmd!
                                 (shell-command
