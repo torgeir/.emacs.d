@@ -3162,7 +3162,10 @@ words of the candidate, respectively."
     (evil-set-initial-state 'org-agenda-mode 'motion)
     ;; narrow
     (evil-define-key '(normal motion visual) org-mode-map (kbd "zn") #'org-narrow-to-subtree)
-    (evil-define-key '(normal motion visual) org-mode-map (kbd "zN") #'widen))
+    (evil-define-key '(normal motion visual) org-mode-map (kbd "zN") #'widen)
+    ;; in insert state, M-left/right move by word like elsewhere, not promote/demote
+    (evil-define-key 'insert org-mode-map (kbd "M-<left>") #'backward-word)
+    (evil-define-key 'insert org-mode-map (kbd "M-<right>") #'forward-word))
   (after! (evil org-agenda)
     (evil-define-key '(normal motion) org-agenda-keymap (kbd "RET") #'org-agenda-show)
     (evil-define-key '(normal motion) org-agenda-keymap (kbd "H") #'org-agenda-earlier)
