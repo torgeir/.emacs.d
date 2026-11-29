@@ -3167,6 +3167,48 @@ words of the candidate, respectively."
   ;; https://irreal.org/blog/?p=11827
   (fset 'epg-wait-for-status 'ignore))
 
+;;; age, show what an agenix secret holds
+(defvar t-age-identity nil
+  "1password reference to the private key age decrypts with, op://vault/item/field.
+Asked for on first use and kept for the session, so it stays out of here.")
+
+(defun t/age-decrypt (file)
+  "Decrypt the age FILE and show what it holds in a read-only buffer.
+The private key is read by `op' and piped straight into age, so it never
+touches the disk.  FILE is the visited file, the file at point in dired,
+or asked for.  Quitting the buffer kills it."
+  (interactive
+   (list (or (and (derived-mode-p 'dired-mode) (dired-get-filename nil t))
+             (and buffer-file-name (string-suffix-p ".age" buffer-file-name)
+                  buffer-file-name)
+             (read-file-name "Decrypt: " nil nil t nil
+                             (lambda (f) (or (file-directory-p f)
+                                             (string-suffix-p ".age" f)))))))
+  (unless t-age-identity
+    ;; a copied reference may come with quotes around it
+    (setq t-age-identity (string-trim (read-string "1password reference to the age key (op://...): ")
+                                      "[\"' \t\n]+" "[\"' \t\n]+")))
+  (let ((buffer (get-buffer-create (format "*age %s*" (file-name-nondirectory file))))
+        (stderr (make-temp-file "age-stderr"))
+        (command (format "op read %s | %s -d -i - %s"
+                         (shell-quote-argument t-age-identity)
+                         (if (executable-find "age") "age" "nix run nixpkgs#age --")
+                         (shell-quote-argument (expand-file-name file)))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (unless (zerop (call-process-shell-command command nil (list t stderr)))
+              (kill-buffer)
+              (user-error "age: %s" (string-trim (with-temp-buffer
+                                                   (insert-file-contents stderr)
+                                                   (buffer-string))))))
+          (goto-char (point-min))
+          ;; q kills the buffer instead of burying it, with the secret in it
+          (view-mode-enter nil #'kill-buffer))
+      (delete-file stderr))
+    (pop-to-buffer buffer)))
+
 ;;; pomodoro
 (t-package org-pomodoro gh "marcinkoziej/org-pomodoro" "3f5bcfb" nil
   :commands (org-pomodoro)
