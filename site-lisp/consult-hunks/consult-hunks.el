@@ -25,9 +25,11 @@
 ;; file previewed the way the commit left it.  `C-k' reverts the hunk
 ;; in the working tree.  `consult-hunks' does the same for the commit
 ;; or branch at point in a magit buffer, or with point on the hash of
-;; a commit anywhere.  Started from a log, `g j' and `g k' in normal
-;; state move on to the next and the previous commit of it, the log
-;; following along.
+;; a commit anywhere.  `g j' and `g k' in normal state move on to the
+;; next, older, and the previous, newer, commit - of the magit log the
+;; session was started from, the log following along, or else of the
+;; branch the commit is on.  Stepping through the commits of a pull
+;; request stops at its first commit and at its tip.
 ;;
 ;; Every candidate carries its diff, collapsed onto the candidate line
 ;; by vertico, so the added and deleted text can be narrowed on.  `C-c
@@ -145,6 +147,13 @@ one before it was in."
 
 (defvar consult-hunks--commit nil
   "Hash of the commit the running session shows the hunks of, or nil.")
+
+(defvar consult-hunks--nav nil
+  "Where stepping through the commits of the running session runs between.
+A cons of the ref of the tip, where `consult-hunks-previous-commit'
+stops, and the hash of the base, where `consult-hunks-next-commit'
+stops, nil for no base.  Found on the first step of a session browsing
+a commit without a magit log.")
 
 (defvar consult-hunks--log-buffer nil
   "Magit log buffer the commit of the running session was picked in, or nil.
@@ -1058,11 +1067,12 @@ Only the keys of `consult-hunks-map' are affected."
   (let ((file (or (buffer-file-name) (user-error "Buffer is not visiting a file"))))
     (file-relative-name file (consult-hunks--find-root))))
 
-(defun consult-hunks--run (staged file &optional root preselect input commit log-buffer)
+(defun consult-hunks--run (staged file &optional root preselect input commit log-buffer nav)
   "Browse the hunks of the repository, staged ones when STAGED.
 COMMIT is the hash of a commit to browse the hunks of instead, it
 leaves STAGED alone.  LOG-BUFFER is the magit log COMMIT was picked
-in, the one `consult-hunks-next-commit' steps through.
+in, the one `consult-hunks-next-commit' steps through.  NAV is where
+stepping runs between without a log, see `consult-hunks--nav'.
 Only the hunks of FILE are shown when it is non-nil.  ROOT is the
 repository root, found from `default-directory' when it is nil.
 PRESELECT is the hunk to start on, a cons of a file and the line a
@@ -1074,6 +1084,7 @@ where the one before it left off."
          (consult-hunks--staged staged)
          (consult-hunks--commit commit)
          (consult-hunks--log-buffer log-buffer)
+         (consult-hunks--nav nav)
          ;; saved before the minibuffer is entered, so the side by side
          ;; view has a configuration to put back that knows nothing of
          ;; a minibuffer
@@ -1085,7 +1096,7 @@ where the one before it left off."
          ;; whatever buffer happens to be current, so carry the root
          (consult-hunks--restart
           (lambda (&optional preselect input)
-            (consult-hunks--run staged file root preselect input commit log-buffer)))
+            (consult-hunks--run staged file root preselect input commit log-buffer nav)))
          (diff (consult-hunks--diff file))
          (hunks (consult-hunks--parse diff))
          (consult-hunks--session-hunks hunks)
@@ -1240,15 +1251,105 @@ skipped, as empty commits and some merges are; nil at either end."
                         ((consult-hunks--commit-has-hunks-p hash)))
               (throw 'done (cons hash (point))))))))))
 
+;;;; Stepping through the commits of a branch
+
+(defun consult-hunks--git-quiet (&rest args)
+  "Run git with ARGS in the repository root, return its trimmed output.
+nil when git fails, what it says about it is dropped."
+  (let ((default-directory consult-hunks--root))
+    (with-temp-buffer
+      (and (zerop (apply #'process-file "git" nil '(t nil) nil args))
+           (string-trim (buffer-string))))))
+
+(defun consult-hunks--default-ref ()
+  "Return the full ref of the default branch, nil when there is none.
+The one origin/HEAD points to, otherwise a main or master branch."
+  (or (consult-hunks--git-quiet "symbolic-ref" "--quiet" "refs/remotes/origin/HEAD")
+      (seq-find (lambda (ref) (consult-hunks--git-quiet "rev-parse" "--verify" "--quiet" ref))
+                '("refs/remotes/origin/main" "refs/remotes/origin/master"
+                  "refs/heads/main" "refs/heads/master"))))
+
+(defun consult-hunks--short-ref (ref)
+  "Return REF without its refs/heads/ or refs/remotes/ prefix."
+  (replace-regexp-in-string "\\`refs/\\(heads\\|remotes\\)/" "" ref))
+
+(defun consult-hunks--commit-tip (commit default)
+  "Return the ref of the branch COMMIT is most likely a commit of, or nil.
+That is the branch containing it with the fewest commits after it,
+among the local and remote branches and the pull requests forge
+fetched, leaving out the default branch DEFAULT under any remote."
+  (let* ((name (and default (consult-hunks--short-ref default)))
+         (name (and name (replace-regexp-in-string "\\`[^/]+/" "" name)))
+         (default-re (and name (format "\\`refs/\\(heads\\|remotes/[^/]+\\)/%s\\'"
+                                       (regexp-quote name))))
+         (refs (seq-remove
+                (lambda (ref) (or (string-suffix-p "/HEAD" ref)
+                                  (and default-re (string-match-p default-re ref))))
+                (split-string (or (consult-hunks--git-quiet
+                                   "for-each-ref" "--contains" commit "--format=%(refname)"
+                                   "refs/heads" "refs/remotes" "refs/pullreqs")
+                                  "")
+                              "\n" t))))
+    ;; sorted by name, a local branch comes before the remote one of
+    ;; the same commits, and the sort keeps it there
+    (car (seq-sort-by (lambda (ref)
+                        (string-to-number
+                         (or (consult-hunks--git-quiet "rev-list" "--count"
+                                                       (concat commit ".." ref))
+                             "0")))
+                      #'< refs))))
+
+(defun consult-hunks--commit-nav (commit)
+  "Return where stepping from COMMIT runs between, see `consult-hunks--nav'.
+A commit of the history of the default branch steps along that branch,
+to its tip, with no base.  Any other commit steps along the branch it
+is most likely a commit of, the one of a pull request, between its tip
+and the commit it branched off the default branch at - the commits of
+the pull request and no others."
+  (let ((default (consult-hunks--default-ref)))
+    (if (or (not default)
+            (consult-hunks--git-quiet "merge-base" "--is-ancestor" commit default))
+        (cons (or default "HEAD") nil)
+      (let ((tip (consult-hunks--commit-tip commit default)))
+        (cons (or tip "HEAD")
+              (consult-hunks--git-quiet "merge-base" (or tip "HEAD") default))))))
+
+(defun consult-hunks--nav-step (n nav)
+  "Return the hash of the commit N steps from the one of the session.
+Down to older commits when N is positive, along first parents, up to
+newer ones when negative, towards the tip of NAV - stopping at its base
+and its tip, where nil is returned.  Commits without hunks are skipped."
+  (let ((commit consult-hunks--commit))
+    (if (< n 0)
+        (seq-find #'consult-hunks--commit-has-hunks-p
+                  (split-string (or (consult-hunks--git-quiet
+                                     "rev-list" "--reverse" "--first-parent" "--ancestry-path"
+                                     (concat commit ".." (car nav)))
+                                    "")
+                                "\n" t))
+      (catch 'done
+        (while t
+          (setq commit (consult-hunks--git-quiet "rev-parse" "--verify" "--quiet"
+                                                 (concat commit "^1^{commit}")))
+          (when (or (not commit) (equal commit (cdr nav)))
+            (throw 'done nil))
+          (when (consult-hunks--commit-has-hunks-p commit)
+            (throw 'done commit)))))))
+
 (defun consult-hunks--step-commit (n)
-  "Restart the session on the commit N lines down its magit log.
-Point in the log follows along, so quitting leaves it on the commit
-the session ended on.  It is moved once the minibuffer is gone, as
-leaving it puts the window configuration from before it back."
+  "Restart the session on the commit N steps down from its commit.
+Down a magit log the session was started from, the next line when N
+is 1, the previous when -1.  Point in the log follows along, so
+quitting leaves it on the commit the session ended on.  It is moved
+once the minibuffer is gone, as leaving it puts the window
+configuration from before it back.  Without a log, down the branch the
+commit is a commit of, see `consult-hunks--commit-nav'."
   (let ((log consult-hunks--log-buffer)
         (root consult-hunks--root))
-    (if (not (and consult-hunks--commit (buffer-live-p log)))
-        (minibuffer-message "Only when browsing a commit from a magit log")
+    (cond
+     ((not consult-hunks--commit)
+      (minibuffer-message "Only when browsing a commit"))
+     ((buffer-live-p log)
       (if-let* ((next (consult-hunks--log-step n)))
           (progn
             (setq consult-hunks--entry-state (bound-and-true-p evil-state))
@@ -1258,15 +1359,33 @@ leaving it puts the window configuration from before it back."
                (dolist (window (get-buffer-window-list log nil t))
                  (set-window-point window (cdr next)))
                (consult-hunks--run nil nil root nil nil (car next) log))))
-        (minibuffer-message "No more commits in the log")))))
+        (minibuffer-message "No more commits in the log")))
+     (t
+      (let* ((nav (or consult-hunks--nav
+                      (consult-hunks--commit-nav consult-hunks--commit)))
+             (next (consult-hunks--nav-step n nav)))
+        (if next
+            (progn
+              (setq consult-hunks--entry-state (bound-and-true-p evil-state))
+              (consult-hunks--quit-and-run
+               (lambda () (consult-hunks--run nil nil root nil nil next nil nav))))
+          (minibuffer-message
+           (cond ((< n 0) "At the tip of %s")
+                 ((cdr nav) "At the first commit of %s")
+                 (t "At the first commit of the history of %s"))
+           (consult-hunks--short-ref (car nav)))))))))
 
 (defun consult-hunks-next-commit ()
-  "Browse the hunks of the next commit of the magit log, the older one."
+  "Browse the hunks of the next commit, the older one.
+The next line of the magit log the session was started from, or the
+parent of the commit, stopping at the base of a pull request."
   (interactive)
   (consult-hunks--step-commit 1))
 
 (defun consult-hunks-previous-commit ()
-  "Browse the hunks of the previous commit of the magit log, the newer one."
+  "Browse the hunks of the previous commit, the newer one.
+The previous line of the magit log the session was started from, or
+the next commit towards the tip of the branch of the commit."
   (interactive)
   (consult-hunks--step-commit -1))
 
