@@ -2782,6 +2782,7 @@ words of the candidate, respectively."
 (autoload 'consult-hunks-current-buffer "consult-hunks" "Browse the unstaged hunks of the current buffer." t)
 (autoload 'consult-hunks-staged "consult-hunks" "Browse the staged hunks of the project." t)
 (autoload 'consult-hunks-staged-current-buffer "consult-hunks" "Browse the staged hunks of the current buffer." t)
+(autoload 'consult-hunks-in-commit "consult-hunks" "Browse the hunks of a commit." t)
 
 ;;; nxml-eldoc, show the path to the xml element at point in eldoc
 (add-to-list 'load-path (expand-file-name "site-lisp/nxml-eldoc" user-emacs-directory))

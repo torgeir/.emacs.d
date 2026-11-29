@@ -21,6 +21,11 @@
 ;; `C-u', and `consult-hunks-staged-current-buffer' for the current
 ;; buffer only.
 ;;
+;; Run `consult-hunks-in-commit' to jump around the hunks of a commit, the
+;; file previewed the way the commit left it.  `C-k' reverts the hunk
+;; in the working tree.  `consult-hunks' does the same for the commit
+;; at point when run from a magit log or revision buffer.
+;;
 ;; Every candidate carries its diff, collapsed onto the candidate line
 ;; by vertico, so the added and deleted text can be narrowed on.  `C-c
 ;; C-p' cycles what the preview shows: the hunk where it lives, the same
@@ -125,6 +130,9 @@ the selected hunk and the input.  nil turns it off."
 (defvar consult-hunks--staged nil
   "Non-nil when the running session shows staged hunks.")
 
+(defvar consult-hunks--commit nil
+  "Hash of the commit the running session shows the hunks of, or nil.")
+
 (defvar consult-hunks--restart nil
   "Function restarting the running session.")
 
@@ -172,17 +180,45 @@ a file."
         (user-error "git apply: %s" (string-trim (buffer-string)))))))
 
 (defun consult-hunks--diff (file)
-  "Return the unified diff of the session, restricted to FILE when non-nil."
+  "Return the unified diff of the session, restricted to FILE when non-nil.
+The diff of a commit is the one against its first parent, which is what
+a merge brought in, and against nothing for a root commit."
   (apply #'consult-hunks--git
-         `("-c" "core.quotepath=false" "--no-pager" "diff"
+         `("-c" "core.quotepath=false" "--no-pager"
+           ,@(if consult-hunks--commit
+                 (list "show" "--format=" "--diff-merges=first-parent"
+                       consult-hunks--commit)
+               '("diff"))
            "--no-color" "--no-ext-diff" "--unified=0"
            ,@(and consult-hunks--staged '("--staged"))
            ,@(and file (list "--" file)))))
 
+(defun consult-hunks--old-rev ()
+  "Revision of the old side of the hunks of the session, nil for the index."
+  (cond (consult-hunks--commit (concat consult-hunks--commit "^"))
+        (consult-hunks--staged "HEAD")))
+
+(defun consult-hunks--new-rev ()
+  "Revision of the new side of the hunks of the session.
+nil stands for the index, `disk' for the files in the working tree."
+  (cond (consult-hunks--commit)
+        (consult-hunks--staged nil)
+        (t 'disk)))
+
+(defun consult-hunks--resolve-commit (rev)
+  "Return the full hash of the commit REV names."
+  (string-trim (consult-hunks--git "rev-parse" "--verify" "--end-of-options"
+                                   (concat rev "^{commit}"))))
+
+(defun consult-hunks--commit-title (commit)
+  "Return the short hash and subject of COMMIT."
+  (string-trim (consult-hunks--git "log" "-1" "--format=%h %s" commit)))
+
 ;;;; Parsing
 
-(defun consult-hunks--make-hunk (header lines file)
-  "Build a hunk from its HEADER lines, its own LINES and its FILE.
+(defun consult-hunks--make-hunk (header lines file old-file)
+  "Build a hunk from its HEADER lines, its own LINES, its FILE and OLD-FILE.
+OLD-FILE is the name the file had before the change, nil when it is new.
 A hunk is an alist of the `file' it changes, the `line' the change
 starts at and the `old-line' it started at before, how many lines it
 adds and deletes, the `type' of change, the `content' of the diff and
@@ -201,6 +237,7 @@ the `patch' that applies it on its own."
                          ((zerop add-len) 'deleted)
                          (t 'modified))))
         `((file . ,file)
+          (old-file . ,old-file)
           ;; a deleted hunk sits between add-line and the line after it,
           ;; an added one between del-line and the line after it
           (line . ,(if (zerop add-len) (1+ add-line) add-line))
@@ -215,21 +252,23 @@ the `patch' that applies it on its own."
 
 (defun consult-hunks--parse (diff)
   "Parse the unified DIFF into a list of hunks."
-  (let (hunks header file lines)
+  (let (hunks header file old-file lines)
     (cl-flet ((collect ()
                 ;; the lines of the hunk are collected in reverse
                 (when-let* ((lines (reverse lines))
-                            (hunk (consult-hunks--make-hunk header lines file)))
+                            (hunk (consult-hunks--make-hunk
+                                   header lines file old-file)))
                   (push hunk hunks))
                 (setq lines nil)))
       (dolist (line (split-string diff "\n"))
         (cond
          ((string-prefix-p "diff --git " line)
           (collect)
-          (setq header (list line) file nil))
+          (setq header (list line) file nil old-file nil))
          ((string-match "\\`--- a/\\(.*\\)" line)
           (push line header)
-          (setq file (match-string 1 line)))
+          (setq file (match-string 1 line)
+                old-file file))
          ((string-match "\\`\\+\\+\\+ b/\\(.*\\)" line)
           (push line header)
           ;; the b/ side is the file on disk, renames included
@@ -288,12 +327,24 @@ the `patch' that applies it on its own."
 
 (defun consult-hunks--position (hunk &optional find-file)
   "Return the position marker of HUNK.
-FIND-FILE is the file open function, defaulting to `consult--file-action'."
+FIND-FILE is the file open function of a preview, defaulting to
+`consult--file-action'.  A preview of a commit shows the file the way
+the commit left it, the lines of the hunk being the lines of that
+version; jumping to it for good goes to the file in the working tree,
+at the line the hunk had, or nowhere when the file is gone."
   (when hunk
-    (when-let* ((buffer (funcall (or find-file #'consult--file-action)
-                                 (expand-file-name (alist-get 'file hunk)
-                                                   consult-hunks--root))))
-      (consult--marker-from-line-column buffer (alist-get 'line hunk) 0))))
+    (let ((file (alist-get 'file hunk)))
+      (when-let* ((buffer
+                   (cond
+                    ((and consult-hunks--commit find-file)
+                     (consult-hunks--blob-buffer consult-hunks--commit file))
+                    ((and consult-hunks--commit
+                          (not (file-exists-p (expand-file-name file consult-hunks--root))))
+                     (message "%s is no longer in the working tree" file)
+                     nil)
+                    (t (funcall (or find-file #'consult--file-action)
+                                (expand-file-name file consult-hunks--root))))))
+        (consult--marker-from-line-column buffer (alist-get 'line hunk) 0)))))
 
 (defvar consult-hunks--diff-overlay nil
   "Overlay showing the diff of the previewed hunk.")
@@ -455,7 +506,14 @@ between the hunks of a file costs one call to git."
     (or (cdr (assoc key consult-hunks--blob-buffers))
         (let ((buffer (generate-new-buffer
                        (format "%s%s:%s*" consult-hunks--blob-name
-                               (cond ((eq rev 'gone) "gone") (rev) (t "index"))
+                               (cond ((eq rev 'gone) "gone")
+                                     ;; a hash is shortened, keeping a ^
+                                     ((and (stringp rev)
+                                           (string-match "\\`[0-9a-f]\\{40,\\}" rev))
+                                      (concat (substring rev 0 7)
+                                              (substring rev (match-end 0))))
+                                     (rev)
+                                     (t "index"))
                                file))))
           (with-current-buffer buffer
             (unless (eq rev 'gone)
@@ -561,28 +619,31 @@ that scrolls the window of a jump, so both sides of the view line up."
   "Preview HUNK with the old and the new version of its file side by side.
 OPEN opens the file of a preview, JUMP is the jump state of the
 session.  The old version comes from git - the index when the session
-browses unstaged hunks, HEAD when it browses staged ones.  The new
-version of an unstaged hunk is the file on disk, shown through JUMP so
-consult puts its point back when the session ends; the new version of
-a staged one is the index, as the lines of a staged hunk are the lines
-of the index, not of the file on disk."
+browses unstaged hunks, HEAD when it browses staged ones, the parent
+when it browses a commit.  The new version of an unstaged hunk is the
+file on disk, shown through JUMP so consult puts its point back when
+the session ends; the new version of a staged one is the index, as the
+lines of a staged hunk are the lines of the index, not of the file on
+disk, and the one of a commit is the file the way the commit left it."
   (let* ((file (alist-get 'file hunk))
          (line (alist-get 'line hunk))
          (old-line (alist-get 'old-line hunk))
+         (new-rev (consult-hunks--new-rev))
          (windows (consult-hunks--split-windows))
          (new-window (cdr windows))
+         ;; the old version goes by the old name of a renamed file
          (old (consult-hunks--blob-buffer
-               (and consult-hunks--staged "HEAD") file))
-         (pos (unless consult-hunks--staged
+               (consult-hunks--old-rev) (or (alist-get 'old-file hunk) file)))
+         (pos (when (eq new-rev 'disk)
                 (consult-hunks--position hunk open))))
     (consult-hunks--show-at (car windows) old old-line)
     (cond
-     (consult-hunks--staged
+     ((not (eq new-rev 'disk))
       ;; nothing of the jump state is on screen, let it put back
       ;; whatever it previewed before
       (funcall jump 'preview nil)
       (consult-hunks--show-at new-window
-                              (consult-hunks--blob-buffer nil file) line))
+                              (consult-hunks--blob-buffer new-rev file) line))
      (pos
       ;; the buffer goes in the window first, the jump state then finds
       ;; it there instead of displaying it wherever it pleases
@@ -766,7 +827,7 @@ is under the selection already."
 (defun consult-hunks-stage ()
   "Stage the selected hunk."
   (interactive)
-  (unless consult-hunks--staged
+  (unless (or consult-hunks--staged consult-hunks--commit)
     (consult-hunks--act (lambda (hunk) (consult-hunks--git-apply hunk "--cached")))))
 
 (defun consult-hunks-unstage ()
@@ -777,11 +838,22 @@ is under the selection already."
                           (consult-hunks--git-apply hunk "--cached" "--reverse")))))
 
 (defun consult-hunks-kill ()
-  "Kill the selected hunk, reverting it in the file on disk."
+  "Kill the selected hunk, reverting it in the file on disk.
+The hunk of a commit is reverted in the working tree, undoing the
+change the commit made - it is left unstaged, to look over and commit."
   (interactive)
-  (unless consult-hunks--staged
+  (cond
+   (consult-hunks--commit
+    (consult-hunks--act
+     (lambda (hunk)
+       (consult-hunks--git-apply hunk "--reverse")
+       (message "Reverted %s:%d of %s in the working tree"
+                (alist-get 'file hunk) (alist-get 'line hunk)
+                (substring consult-hunks--commit 0 7)))
+     'revert))
+   ((not consult-hunks--staged)
     (consult-hunks--act (lambda (hunk) (consult-hunks--git-apply hunk "--reverse"))
-                        'revert)))
+                        'revert))))
 
 (defvar consult-hunks--comment-history nil
   "History of the notes left by `consult-hunks-comment'.")
@@ -966,8 +1038,10 @@ Only the keys of `consult-hunks-map' are affected."
   (let ((file (or (buffer-file-name) (user-error "Buffer is not visiting a file"))))
     (file-relative-name file (consult-hunks--find-root))))
 
-(defun consult-hunks--run (staged file &optional root preselect input)
+(defun consult-hunks--run (staged file &optional root preselect input commit)
   "Browse the hunks of the repository, staged ones when STAGED.
+COMMIT is the hash of a commit to browse the hunks of instead, it
+leaves STAGED alone.
 Only the hunks of FILE are shown when it is non-nil.  ROOT is the
 repository root, found from `default-directory' when it is nil.
 PRESELECT is the hunk to start on, a cons of a file and the line a
@@ -977,6 +1051,7 @@ where the one before it left off."
   (let* ((root (or root (consult-hunks--find-root)))
          (consult-hunks--root root)
          (consult-hunks--staged staged)
+         (consult-hunks--commit commit)
          ;; saved before the minibuffer is entered, so the side by side
          ;; view has a configuration to put back that knows nothing of
          ;; a minibuffer
@@ -988,14 +1063,16 @@ where the one before it left off."
          ;; whatever buffer happens to be current, so carry the root
          (consult-hunks--restart
           (lambda (&optional preselect input)
-            (consult-hunks--run staged file root preselect input)))
+            (consult-hunks--run staged file root preselect input commit)))
          (diff (consult-hunks--diff file))
          (hunks (consult-hunks--parse diff))
          (consult-hunks--session-hunks hunks)
          (candidates (mapcar #'consult-hunks--candidate hunks))
          (watch nil))
     (unless hunks
-      (user-error (if staged "No staged changes" "No changes")))
+      (user-error (cond (commit (format "No changes in %s" (substring commit 0 7)))
+                        (staged "No staged changes")
+                        (t "No changes"))))
     (consult-hunks--kill-blob-buffers)
     (unwind-protect
         (minibuffer-with-setup-hook
@@ -1008,7 +1085,8 @@ where the one before it left off."
                          ;; the eyes are - the echo area is hidden by it
                          (minibuffer-message "Files changed, reloaded %d hunks"
                                              (length hunks)))
-                       (when consult-hunks-watch-interval
+                       ;; a commit never changes, nothing to watch
+                       (when (and consult-hunks-watch-interval (not commit))
                          (setq watch (run-with-timer
                                       consult-hunks-watch-interval
                                       consult-hunks-watch-interval
@@ -1016,9 +1094,11 @@ where the one before it left off."
                                       (minibuffer-depth) diff file)))))
           (consult--read
            candidates
-           :prompt (format "%s hunks%s: "
-                           (if staged "Staged" "Changed")
-                           (if file (concat " in " file) ""))
+           :prompt (if commit
+                       (format "Hunks in %s: " (consult-hunks--commit-title commit))
+                     (format "%s hunks%s: "
+                             (if staged "Staged" "Changed")
+                             (if file (concat " in " file) "")))
            :initial input
            :category 'consult-hunks
            :require-match t
@@ -1033,11 +1113,46 @@ where the one before it left off."
       (consult-hunks--kill-blob-buffers))
     nil))
 
+(declare-function magit-commit-at-point "ext:magit-git" ())
+
+(defun consult-hunks--magit-commit ()
+  "Return the commit at point in a magit log or revision buffer, or nil."
+  (and (derived-mode-p 'magit-log-mode 'magit-revision-mode)
+       (fboundp 'magit-commit-at-point)
+       (magit-commit-at-point)))
+
+(defun consult-hunks--read-commit ()
+  "Read a commit of the repository, the newest first."
+  (let* ((default-directory (consult-hunks--find-root))
+         (commits (process-lines "git" "log" "-n" "1000" "--format=%h %s")))
+    (car (split-string
+          (consult--read commits
+                         :prompt "Commit: "
+                         :category 'consult-hunks-commit
+                         :require-match t
+                         :sort nil)))))
+
 ;;;###autoload
 (defun consult-hunks ()
-  "Browse the unstaged hunks of the project."
+  "Browse the unstaged hunks of the project.
+In a magit log or revision buffer, browse the hunks of the commit at
+point instead, as `consult-hunks-in-commit' does."
   (interactive)
-  (consult-hunks--run nil nil))
+  (if-let* ((commit (consult-hunks--magit-commit)))
+      (consult-hunks-in-commit commit)
+    (consult-hunks--run nil nil)))
+
+;;;###autoload
+(defun consult-hunks-in-commit (commit)
+  "Browse the hunks of COMMIT, the changes it made to its first parent.
+Interactively, the commit at point in a magit log or revision buffer,
+otherwise one read from the log.  `C-k\=' reverts the selected hunk in
+the working tree."
+  (interactive (list (or (consult-hunks--magit-commit)
+                         (consult-hunks--read-commit))))
+  (let ((consult-hunks--root (consult-hunks--find-root)))
+    (consult-hunks--run nil nil consult-hunks--root nil nil
+                        (consult-hunks--resolve-commit commit))))
 
 ;;;###autoload
 (defun consult-hunks-current-buffer ()
