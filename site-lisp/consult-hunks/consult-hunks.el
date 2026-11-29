@@ -347,7 +347,13 @@ and `consult-hunks-show-split'."
         (jump (consult--jump-state)))
     (setq consult-hunks--open open
           consult-hunks--preview
-          (lambda (hunk) (consult-hunks--preview-hunk 'preview hunk open jump)))
+          (lambda (hunk)
+            ;; called from a session command, with the minibuffer
+            ;; selected - consult previews from the original window, and
+            ;; the jump state selects the window of the hunk, so do the
+            ;; same here, or the minibuffer loses focus to it
+            (with-selected-window (consult--original-window)
+              (consult-hunks--preview-hunk 'preview hunk open jump))))
     (lambda (action hunk)
       (unless hunk (funcall open))
       (when (eq action 'return)
