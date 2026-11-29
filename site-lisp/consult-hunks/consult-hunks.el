@@ -97,7 +97,7 @@ The candidates always carry their diff, but vertico collapses it onto
 the candidate line, so it reads as one line and is there to narrow on."
   :type 'boolean)
 
-(defcustom consult-hunks-show-split nil
+(defcustom consult-hunks-show-split t
   "Show the previewed hunk with its old and its new version side by side.
 Cycled by `consult-hunks-cycle-diffs' while the session is open.  One
 window shows the file as git has it - the index for an unstaged hunk,
