@@ -24,10 +24,10 @@
 ;; Run `consult-hunks-in-commit' to jump around the hunks of a commit, the
 ;; file previewed the way the commit left it.  `C-k' reverts the hunk
 ;; in the working tree.  `consult-hunks' does the same for the commit
-;; at point in a magit log or revision buffer, or with point on the
-;; hash of a commit anywhere.  Started from a log, `g j' and `g k' in
-;; normal state move on to the next and the previous commit of it, the
-;; log following along.
+;; or branch at point in a magit buffer, or with point on the hash of
+;; a commit anywhere.  Started from a log, `g j' and `g k' in normal
+;; state move on to the next and the previous commit of it, the log
+;; following along.
 ;;
 ;; Every candidate carries its diff, collapsed onto the candidate line
 ;; by vertico, so the added and deleted text can be narrowed on.  `C-c
@@ -1136,28 +1136,51 @@ where the one before it left off."
     nil))
 
 (declare-function magit-commit-at-point "ext:magit-git" ())
+(declare-function magit-branch-at-point "ext:magit-git" ())
+(declare-function magit-get-current-branch "ext:magit-git" ())
 
-(defun consult-hunks--magit-commit ()
-  "Return the commit at point in a magit log or revision buffer, or nil."
-  (and (derived-mode-p 'magit-log-mode 'magit-revision-mode)
-       (fboundp 'magit-commit-at-point)
-       (magit-commit-at-point)))
-
-(defun consult-hunks--hash-at-point ()
-  "Return the full hash of the commit the hash at point names, or nil.
-Only a run of 7 to 40 lowercase hex digits standing on its own counts,
-and only when git knows it as a commit of the repository - a number
-or a constant that happens to look like one is left alone."
-  (when-let* ((hash (save-excursion
-                      (skip-chars-backward "0-9a-f")
-                      (and (looking-at "\\b\\([0-9a-f]\\{7,40\\}\\)\\b")
-                           (match-string-no-properties 1))))
+(defun consult-hunks--commit-hash (rev)
+  "Return the full hash of the commit REV names, nil when it names none."
+  (when-let* ((rev)
               (root (ignore-errors (consult-hunks--find-root))))
     (let ((default-directory root))
       (with-temp-buffer
         (and (zerop (process-file "git" nil t nil "rev-parse" "--verify" "--quiet"
-                                  "--end-of-options" (concat hash "^{commit}")))
+                                  "--end-of-options" (concat rev "^{commit}")))
              (string-trim (buffer-string)))))))
+
+(defun consult-hunks--hash-at-point ()
+  "Return the hash at point, or nil.
+Only a run of 7 to 40 lowercase hex digits standing on its own counts,
+a number or a constant that happens to look like one is left to the
+check of whether git knows it as a commit."
+  (save-excursion
+    (skip-chars-backward "0-9a-f")
+    (and (looking-at "\\b\\([0-9a-f]\\{7,40\\}\\)\\b")
+         (match-string-no-properties 1))))
+
+(defun consult-hunks--magit-branch ()
+  "Return the branch at point in a magit buffer, or nil.
+The branch checked out is left out in the status buffer: its Head line
+is where point starts out there, and the unstaged hunks are what is
+wanted from the status."
+  (when-let* (((fboundp 'magit-branch-at-point))
+              (branch (ignore-errors (magit-branch-at-point))))
+    (unless (and (derived-mode-p 'magit-status-mode)
+                 (equal branch (magit-get-current-branch)))
+      branch)))
+
+(defun consult-hunks--commit-at-point ()
+  "Return the full hash of the commit at point, or nil.
+The first of these that git knows as a commit of the repository wins:
+the commit `magit-commit-at-point' finds - in a magit buffer, a blame
+chunk, or a revision under point anywhere - the tip of the branch
+`magit-branch-at-point' finds, and a hash under point, for when magit
+is not loaded."
+  (or (and (fboundp 'magit-commit-at-point)
+           (consult-hunks--commit-hash (ignore-errors (magit-commit-at-point))))
+      (consult-hunks--commit-hash (consult-hunks--magit-branch))
+      (consult-hunks--commit-hash (consult-hunks--hash-at-point))))
 
 (defun consult-hunks--read-commit ()
   "Read a commit of the repository, the newest first."
@@ -1251,27 +1274,25 @@ leaving it puts the window configuration from before it back."
 (defun consult-hunks ()
   "Browse the unstaged hunks of the project.
 Browse the hunks of a commit instead, as `consult-hunks-in-commit'
-does, when point is on one - in a magit log or revision buffer, or on
-the hash of a commit of the repository anywhere."
+does, when point is on one - a commit or a branch in a magit buffer,
+or the hash of a commit anywhere, see `consult-hunks--commit-at-point'."
   (interactive)
-  (if-let* ((commit (consult-hunks--magit-commit)))
+  (if-let* ((commit (consult-hunks--commit-at-point)))
       (consult-hunks-in-commit commit (and (derived-mode-p 'magit-log-mode)
                                            (current-buffer)))
-    (if-let* ((commit (consult-hunks--hash-at-point)))
-        (consult-hunks-in-commit commit)
-      (consult-hunks--run nil nil))))
+    (consult-hunks--run nil nil)))
 
 ;;;###autoload
 (defun consult-hunks-in-commit (commit &optional log-buffer)
   "Browse the hunks of COMMIT, the changes it made to its first parent.
-Interactively, the commit at point in a magit log or revision buffer,
-or the one the hash at point names, otherwise one read from the log.
+Interactively, the commit at point, see `consult-hunks--commit-at-point',
+otherwise one read from the log.
 `C-k\=' reverts the selected hunk in the working tree.  LOG-BUFFER is
 the magit log COMMIT was picked in, `g j\=' and `g k\=' step through
 its commits."
   (interactive
-   (let ((at-point (consult-hunks--magit-commit)))
-     (list (or at-point (consult-hunks--hash-at-point) (consult-hunks--read-commit))
+   (let ((at-point (consult-hunks--commit-at-point)))
+     (list (or at-point (consult-hunks--read-commit))
            (and at-point (derived-mode-p 'magit-log-mode) (current-buffer)))))
   (let ((consult-hunks--root (consult-hunks--find-root)))
     (consult-hunks--run nil nil consult-hunks--root nil nil
