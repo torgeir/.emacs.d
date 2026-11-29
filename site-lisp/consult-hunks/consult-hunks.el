@@ -25,11 +25,12 @@
 ;; file previewed the way the commit left it.  `C-k' reverts the hunk
 ;; in the working tree.  `consult-hunks' does the same for the commit
 ;; or branch at point in a magit buffer, or with point on the hash of
-;; a commit anywhere.  `g j' and `g k' in normal state move on to the
-;; next, older, and the previous, newer, commit - of the magit log the
-;; session was started from, the log following along, or else of the
-;; branch the commit is on.  Stepping through the commits of a pull
-;; request stops at its first commit and at its tip.
+;; a commit anywhere.  `g j' and `g k' in normal state, or `h j' and
+;; `h k' under one hand, move on to the next, older, and the previous,
+;; newer, commit - of the magit log the session was started from, the
+;; log following along, or else of the branch the commit is on.
+;; Stepping through the commits of a pull request stops at its first
+;; commit and at its tip.
 ;;
 ;; Every candidate carries its diff, collapsed onto the candidate line
 ;; by vertico, so the added and deleted text can be narrowed on.  `C-c
@@ -1033,7 +1034,10 @@ and `vertico-previous' for vertico."
   "u" #'consult-hunks-unstage
   "c" #'consult-hunks-comment
   "g j" #'consult-hunks-next-commit
-  "g k" #'consult-hunks-previous-commit)
+  "g k" #'consult-hunks-previous-commit
+  ;; the same, under one hand
+  "h j" #'consult-hunks-next-commit
+  "h k" #'consult-hunks-previous-commit)
 
 (defvar consult-hunks--map-active nil
   "Non-nil in the minibuffer of a running session.")
