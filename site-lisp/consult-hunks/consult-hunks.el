@@ -45,7 +45,8 @@
 ;;
 ;; Evil users get plain keys in normal state as well: `j' and `k' to
 ;; move, `s' to stage, `u' to unstage and `c' to leave a note.  The
-;; rest of normal state is left alone, `p' still pastes.
+;; rest of normal state is left alone, `p' still pastes.  A session
+;; starts in normal state, see `consult-hunks-evil-state'.
 ;;
 ;; Staging, unstaging and killing act on the selected hunk and then
 ;; restart the session on the refreshed list of hunks, so hunks can be
@@ -111,6 +112,15 @@ When the diff of the session changed, as it does when someone else
 edits the files, the session restarts on the refreshed hunks, keeping
 the selected hunk and the input.  nil turns it off."
   :type '(choice (const :tag "Off" nil) number))
+
+(defcustom consult-hunks-evil-state 'normal
+  "Evil state a session starts in, nil for the one evil picks.
+Normal state has `j\=' and `k\=' move between the hunks right away, see
+`consult-hunks-normal-map'.  A restarted session keeps the state the
+one before it was in."
+  :type '(choice (const :tag "Evil's choice" nil)
+                 (const :tag "Normal" normal)
+                 (const :tag "Insert" insert)))
 
 (defcustom consult-hunks-split-side 'right
   "Side the new version is shown on in the side by side view."
@@ -1026,7 +1036,7 @@ Only the keys of `consult-hunks-map' are affected."
   (setq-local consult-hunks--map-active t)
   (setq-local emulation-mode-map-alists
               (cons 'consult-hunks--emulation-alist emulation-mode-map-alists))
-  (when-let* ((state consult-hunks--entry-state))
+  (when-let* ((state (or consult-hunks--entry-state consult-hunks-evil-state)))
     (setq consult-hunks--entry-state nil)
     (when (fboundp 'evil-change-state)
       (evil-change-state state))))

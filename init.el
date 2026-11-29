@@ -1074,8 +1074,15 @@ When 'quit' is set, quits window when any other key is pressed."
             fn (pop bindings)))
     (lambda ()
       (interactive)
-      (let ((exit (set-temporary-overlay-map
-		               keymap t (lambda () (when quit (quit-window))))))
+      (letrec ((end-in-minibuffer (lambda () (funcall exit)))
+               (exit (set-temporary-overlay-map
+		                  keymap t
+                      (lambda ()
+                        (remove-hook 'minibuffer-setup-hook end-in-minibuffer)
+                        (when quit (quit-window))))))
+        ;; a command of the map that opens a minibuffer, like
+        ;; consult-hunks, ends it - its keys would shadow the minibuffer's
+        (add-hook 'minibuffer-setup-hook end-in-minibuffer)
         (when quit
           (keymap-set keymap "q" (cmd! (funcall exit))))))))
 
