@@ -24,7 +24,9 @@
 ;; Run `consult-hunks-in-commit' to jump around the hunks of a commit, the
 ;; file previewed the way the commit left it.  `C-k' reverts the hunk
 ;; in the working tree.  `consult-hunks' does the same for the commit
-;; at point when run from a magit log or revision buffer.
+;; at point when run from a magit log or revision buffer.  Started from
+;; a log, `g j' and `g k' in normal state move on to the next and the
+;; previous commit of it, the log following along.
 ;;
 ;; Every candidate carries its diff, collapsed onto the candidate line
 ;; by vertico, so the added and deleted text can be narrowed on.  `C-c
@@ -142,6 +144,11 @@ one before it was in."
 
 (defvar consult-hunks--commit nil
   "Hash of the commit the running session shows the hunks of, or nil.")
+
+(defvar consult-hunks--log-buffer nil
+  "Magit log buffer the commit of the running session was picked in, or nil.
+`consult-hunks-next-commit' and `consult-hunks-previous-commit' step
+through its commits.")
 
 (defvar consult-hunks--restart nil
   "Function restarting the running session.")
@@ -1014,7 +1021,9 @@ and `vertico-previous' for vertico."
   "k" #'previous-line
   "s" #'consult-hunks-stage
   "u" #'consult-hunks-unstage
-  "c" #'consult-hunks-comment)
+  "c" #'consult-hunks-comment
+  "g j" #'consult-hunks-next-commit
+  "g k" #'consult-hunks-previous-commit)
 
 (defvar consult-hunks--map-active nil
   "Non-nil in the minibuffer of a running session.")
@@ -1048,10 +1057,11 @@ Only the keys of `consult-hunks-map' are affected."
   (let ((file (or (buffer-file-name) (user-error "Buffer is not visiting a file"))))
     (file-relative-name file (consult-hunks--find-root))))
 
-(defun consult-hunks--run (staged file &optional root preselect input commit)
+(defun consult-hunks--run (staged file &optional root preselect input commit log-buffer)
   "Browse the hunks of the repository, staged ones when STAGED.
 COMMIT is the hash of a commit to browse the hunks of instead, it
-leaves STAGED alone.
+leaves STAGED alone.  LOG-BUFFER is the magit log COMMIT was picked
+in, the one `consult-hunks-next-commit' steps through.
 Only the hunks of FILE are shown when it is non-nil.  ROOT is the
 repository root, found from `default-directory' when it is nil.
 PRESELECT is the hunk to start on, a cons of a file and the line a
@@ -1062,6 +1072,7 @@ where the one before it left off."
          (consult-hunks--root root)
          (consult-hunks--staged staged)
          (consult-hunks--commit commit)
+         (consult-hunks--log-buffer log-buffer)
          ;; saved before the minibuffer is entered, so the side by side
          ;; view has a configuration to put back that knows nothing of
          ;; a minibuffer
@@ -1073,7 +1084,7 @@ where the one before it left off."
          ;; whatever buffer happens to be current, so carry the root
          (consult-hunks--restart
           (lambda (&optional preselect input)
-            (consult-hunks--run staged file root preselect input commit)))
+            (consult-hunks--run staged file root preselect input commit log-buffer)))
          (diff (consult-hunks--diff file))
          (hunks (consult-hunks--parse diff))
          (consult-hunks--session-hunks hunks)
@@ -1142,6 +1153,83 @@ where the one before it left off."
                          :require-match t
                          :sort nil)))))
 
+;;;; Stepping through the commits of a magit log
+
+(declare-function magit-section-forward "ext:magit-section" ())
+(declare-function magit-section-backward "ext:magit-section" ())
+
+(defun consult-hunks--log-move (n)
+  "Move to the next section in the current magit buffer, the previous when N < 0.
+Return nil when there is no section to move to."
+  (let ((before (point)))
+    (ignore-errors (if (< n 0) (magit-section-backward) (magit-section-forward)))
+    (/= before (point))))
+
+(defun consult-hunks--log-goto-commit (commit)
+  "Move to the line of COMMIT in the current magit log buffer.
+Return nil when the log does not show it.  The line is looked for
+rather than taken from point, point being wherever the window
+configuration of the last session put it."
+  (goto-char (point-min))
+  (catch 'found
+    (while t
+      (when-let* ((at (magit-commit-at-point))
+                  ((string-prefix-p at commit)))
+        (throw 'found t))
+      (unless (consult-hunks--log-move 1)
+        (throw 'found nil)))))
+
+(defun consult-hunks--commit-has-hunks-p (commit)
+  "Non-nil when COMMIT changes anything a hunk can show."
+  (let ((consult-hunks--commit commit))
+    (consult-hunks--parse (consult-hunks--diff nil))))
+
+(defun consult-hunks--log-step (n)
+  "Return the commit N lines down the log from the one of the session.
+Up the log when N is negative.  The value is a cons of the hash of the
+commit and its position in the log buffer.  Commits without hunks are
+skipped, as empty commits and some merges are; nil at either end."
+  (with-current-buffer consult-hunks--log-buffer
+    (save-excursion
+      (when (consult-hunks--log-goto-commit consult-hunks--commit)
+        (catch 'done
+          (while (consult-hunks--log-move n)
+            (when-let* ((at (magit-commit-at-point))
+                        ((not (string-prefix-p at consult-hunks--commit)))
+                        (hash (consult-hunks--resolve-commit at))
+                        ((consult-hunks--commit-has-hunks-p hash)))
+              (throw 'done (cons hash (point))))))))))
+
+(defun consult-hunks--step-commit (n)
+  "Restart the session on the commit N lines down its magit log.
+Point in the log follows along, so quitting leaves it on the commit
+the session ended on.  It is moved once the minibuffer is gone, as
+leaving it puts the window configuration from before it back."
+  (let ((log consult-hunks--log-buffer)
+        (root consult-hunks--root))
+    (if (not (and consult-hunks--commit (buffer-live-p log)))
+        (minibuffer-message "Only when browsing a commit from a magit log")
+      (if-let* ((next (consult-hunks--log-step n)))
+          (progn
+            (setq consult-hunks--entry-state (bound-and-true-p evil-state))
+            (consult-hunks--quit-and-run
+             (lambda ()
+               (with-current-buffer log (goto-char (cdr next)))
+               (dolist (window (get-buffer-window-list log nil t))
+                 (set-window-point window (cdr next)))
+               (consult-hunks--run nil nil root nil nil (car next) log))))
+        (minibuffer-message "No more commits in the log")))))
+
+(defun consult-hunks-next-commit ()
+  "Browse the hunks of the next commit of the magit log, the older one."
+  (interactive)
+  (consult-hunks--step-commit 1))
+
+(defun consult-hunks-previous-commit ()
+  "Browse the hunks of the previous commit of the magit log, the newer one."
+  (interactive)
+  (consult-hunks--step-commit -1))
+
 ;;;###autoload
 (defun consult-hunks ()
   "Browse the unstaged hunks of the project.
@@ -1149,20 +1237,25 @@ In a magit log or revision buffer, browse the hunks of the commit at
 point instead, as `consult-hunks-in-commit' does."
   (interactive)
   (if-let* ((commit (consult-hunks--magit-commit)))
-      (consult-hunks-in-commit commit)
+      (consult-hunks-in-commit commit (and (derived-mode-p 'magit-log-mode)
+                                           (current-buffer)))
     (consult-hunks--run nil nil)))
 
 ;;;###autoload
-(defun consult-hunks-in-commit (commit)
+(defun consult-hunks-in-commit (commit &optional log-buffer)
   "Browse the hunks of COMMIT, the changes it made to its first parent.
 Interactively, the commit at point in a magit log or revision buffer,
-otherwise one read from the log.  `C-k\=' reverts the selected hunk in
-the working tree."
-  (interactive (list (or (consult-hunks--magit-commit)
-                         (consult-hunks--read-commit))))
+otherwise one read from the log.
+`C-k\=' reverts the selected hunk in the working tree.  LOG-BUFFER is
+the magit log COMMIT was picked in, `g j\=' and `g k\=' step through
+its commits."
+  (interactive
+   (let ((at-point (consult-hunks--magit-commit)))
+     (list (or at-point (consult-hunks--read-commit))
+           (and at-point (derived-mode-p 'magit-log-mode) (current-buffer)))))
   (let ((consult-hunks--root (consult-hunks--find-root)))
     (consult-hunks--run nil nil consult-hunks--root nil nil
-                        (consult-hunks--resolve-commit commit))))
+                        (consult-hunks--resolve-commit commit) log-buffer)))
 
 ;;;###autoload
 (defun consult-hunks-current-buffer ()
