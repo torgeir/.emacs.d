@@ -1797,7 +1797,7 @@ A dir that is not a git repo opens `project-find-file' instead."
     (persp-switch (t--project-dir-name default-directory))
     (when proj
       (project-remember-project proj))
-    (if (locate-dominating-file default-directory ".git")
+    (if (and (locate-dominating-file default-directory ".git") (featurep 'magit))
         (magit-status-setup-buffer default-directory)
       (project-find-file))))
 
