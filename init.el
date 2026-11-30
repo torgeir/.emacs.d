@@ -1206,31 +1206,39 @@ When 'quit' is set, quits window when any other key is pressed."
       (forward-line)
       (t/dired-show-recursively-0 path depth))))
 
+(defvar t-dired-recursive-ignored-directories
+  '("node_modules" "target" "build" "dist" "out" ".gradle" ".idea")
+  "Directory names `t/dired-open-recursively' does not expand.")
+
 (defun t/dired-ignored? ()
-  "File under cursor is ignored by projectile. Only checks file-name-base."
-  (interactive)
-  (when (featurep 'projectile)
-    (-any?
-     (lambda (d) (s-matches? d (file-name-base (dired-get-filename nil t))))
-     projectile-globally-ignored-directories)))
+  "Directory under cursor should not be expanded recursively."
+  (let ((name (file-name-nondirectory (directory-file-name (dired-get-filename nil t)))))
+    (or (member name t-dired-recursive-ignored-directories)
+        (member name vc-directory-exclusion-list)
+        (and (featurep 'projectile)
+             (member name projectile-globally-ignored-directories)))))
 
 (defun t/dired-show-recursively-0 (path &optional max-depth)
-  "Recursively opens all directories for PATH, up to MAX-DEPTH levels."
-  (interactive)
-  (when (not (eq (point) (save-excursion (end-of-buffer) (point))))
-    (let ((current (dired-get-filename nil t)))
-      (when (and
-             current
-             (not (t/dired-ignored?))
-             (s-starts-with? path current)
-             (not (s-starts-with? "." (file-name-base current)))
-             (or (null max-depth)
-                 (< (length (split-string (substring current (length (file-name-as-directory path))) "/" t))
-                    max-depth)))
-        (when (dired-subtree--is-expanded-p) (t/dired-subtree-toggle))
-        (t/dired-subtree-toggle)))
-    (forward-line)
-    (t/dired-show-recursively-0 path max-depth)))
+  "Open all directories below PATH, up to MAX-DEPTH levels.
+Walks the lines after point; inserted subtrees are visited as the walk reaches them."
+  (let ((prefix (file-name-as-directory path))
+        (done nil))
+    (while (not (or done (eobp)))
+      (let ((current (dired-get-filename nil t)))
+        (when (and current (not (string-prefix-p prefix current)))
+          (setq done t))
+        (when (and
+               (not done)
+               current
+               (file-directory-p current)
+               (not (string-prefix-p "." (file-name-nondirectory current)))
+               (not (t/dired-ignored?))
+               (or (null max-depth)
+                   (< (length (split-string (substring current (length prefix)) "/" t))
+                      max-depth)))
+          (unless (dired-subtree--is-expanded-p)
+            (t/dired-subtree-toggle))))
+      (forward-line))))
 
 (defun t/dired-locate-path (path)
   "Locate PATH in a dired listing."
@@ -2284,6 +2292,9 @@ way, so h does what the mode has it do - `evil-backward-char',
       (dired-previous-line 1)))
   (evil-set-initial-state 'dired-mode 'normal)
   (add-hook 'dired-mode-hook #'dired-hide-details-mode)
+  ;; evil-collection binds TAB to `dired-subtree-toggle' once dired-subtree
+  ;; loads, clobbering the binding below. Remap it so SPC u TAB still recurses.
+  (keymap-set dired-mode-map "<remap> <dired-subtree-toggle>" #'t/dired-subtree-tab)
   (evil-define-key 'normal dired-mode-map
     (kbd t-leader) t-leader-map
     (kbd "H") #'dired-omit-mode
