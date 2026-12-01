@@ -2898,6 +2898,11 @@ words of the candidate, respectively."
 (autoload 'consult-hunks-staged-current-buffer "consult-hunks" "Browse the staged hunks of the current buffer." t)
 (autoload 'consult-hunks-in-commit "consult-hunks" "Browse the hunks of a commit." t)
 
+;;; git-repos, status of the git repositories in a directory
+(add-to-list 'load-path (expand-file-name "site-lisp/git-repos" user-emacs-directory))
+(autoload 'git-repos-status "git-repos" "List the status of the git repositories in a directory." t)
+(keymap-set t-leader-g-map "R" #'git-repos-status)
+
 ;;; nxml-eldoc, show the path to the xml element at point in eldoc
 (add-to-list 'load-path (expand-file-name "site-lisp/nxml-eldoc" user-emacs-directory))
 (autoload 'nxml-eldoc-mode "nxml-eldoc" "Show the path to the XML element point is in in the eldoc echo area." t)
