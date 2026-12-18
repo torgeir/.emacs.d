@@ -1335,10 +1335,10 @@ Walks the lines after point; inserted subtrees are visited as the walk reaches t
       (evil-define-key* 'motion map (kbd t-leader-alt) t-leader-map))))
 
 ;;; fonts
-(setq t-font "Iosevka Nerd Font Mono")
+(setq t-font "IosevkaTermSlab Nerd Font Mono")
 (setq t-font-height (if is-mac 220 150))
 (set-face-attribute 'default nil
-                    :family "Iosevka Nerd Font Mono"
+                    :family t-font
                     :height t-font-height)
 (set-face-attribute 'variable-pitch nil
                     :family "IosevkaTerm Nerd Font Propo"

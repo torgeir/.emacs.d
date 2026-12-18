@@ -2,11 +2,11 @@
 ;; --- Typography stack -------------------------------------------------------
 (set-face-attribute 'default nil
                     ;; :height 140
-                    :weight 'light
+                    :weight 'medium
                     ;; :family "Roboto Mono"
                     )
-(set-face-attribute 'bold nil :weight 'regular)
-(set-face-attribute 'bold-italic nil :weight 'regular)
+(set-face-attribute 'bold nil :weight 'bold)
+(set-face-attribute 'bold-italic nil :weight 'bold)
 (defface nano-truncation '((t)) "")
 (set-display-table-slot standard-display-table 'truncation (make-glyph-code ?… 'nano-truncation))
 (set-display-table-slot standard-display-table 'wrap (make-glyph-code ?↵ 'nano-truncation))
