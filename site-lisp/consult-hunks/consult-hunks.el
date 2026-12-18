@@ -764,8 +764,13 @@ does not follow its pixel scrolling."
 (defun consult-hunks--sync-ultra-scroll (fn delta &rest args)
   "Scroll the other window of the side by side view along with this one.
 Around advice for `ultra-scroll-up' and `ultra-scroll-down', FN is the
-original, DELTA the pixels it scrolls."
-  (prog1 (apply fn delta args)
+original, DELTA the pixels it scrolls.  Either side may run out of
+lines before the other - the old one is empty when the file is new -
+and the end of one side does not stop the other from scrolling."
+  (let ((end nil) (result nil))
+    (condition-case err
+        (setq result (apply fn delta args))
+      ((beginning-of-buffer end-of-buffer) (setq end err)))
     (when (and consult-hunks-sync-scroll
                consult-hunks--split
                (not consult-hunks--syncing-scroll))
@@ -776,8 +781,11 @@ original, DELTA the pixels it scrolls."
                            (car consult-hunks--split)))))
         (when (window-live-p other)
           (let ((consult-hunks--syncing-scroll t))
-            (with-selected-window other
-              (apply fn delta args))))))))
+            (ignore-error (beginning-of-buffer end-of-buffer)
+              (with-selected-window other
+                (apply fn delta args)))))))
+    ;; ultra-scroll stops at the end of this side the way it always does
+    (if end (signal (car end) (cdr end)) result)))
 
 (with-eval-after-load 'ultra-scroll
   (advice-add 'ultra-scroll-up :around #'consult-hunks--sync-ultra-scroll)
